@@ -186,5 +186,5 @@ python bot.py
 | **OnePlus 15R** | Super Flasher | `GLO`, `EU`, `IN` | `Super Flasher 15R <REGION> <VER>.zip` |
 | **OnePlus 15R** | Regional Flasher | `GLO`, `EU`, `IN` | `Regional Flasher 15R <REGION> <VER>.zip` |
 | **OnePlus Ace 6T** | Super Flasher | `CN` | `Super Flasher A6T COS <VER>.zip` |
-| **OnePlus Ace 6T** | Super Flasher | `GLO`, `IN` | `Super Flasher A6T <REGION> OOS+COS ODM <VER>.zip` |
+| **OnePlus Ace 6T** | Super Flasher | `GLO`, `IN` | `Super Flasher A6T <REGION> OOS+COS ODM <VER>.zip` (COS 16) / `Super Flasher A6T <REGION> COS+CN ODM <VER>.zip` (COS 17+) |
 | **OnePlus Ace 6T** | Regional Flasher | *Not Supported* | *Disabled in UI* |

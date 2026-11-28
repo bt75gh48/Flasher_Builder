@@ -279,7 +279,15 @@ function computeArtifactName() {
   const regionDisp = state.region === 'CN' ? 'COS' : state.region;
 
   if (devModel === 'A6T') {
-    const osTag = state.region === 'CN' ? 'COS' : `${regionDisp} OOS+COS ODM`;
+    let osTag;
+    if (state.region === 'CN') {
+      osTag = 'COS';
+    } else {
+      const verMatch = String(ver).match(/(\d+)\.\d+/);
+      const majorVer = verMatch ? parseInt(verMatch[1], 10) : 0;
+      const odmLabel = majorVer >= 17 ? 'COS+CN ODM' : 'OOS+COS ODM';
+      osTag = `${regionDisp} ${odmLabel}`;
+    }
     return `${state.flasher_type} A6T ${osTag} ${ver}.zip`;
   }
   return `${state.flasher_type} 15R ${regionDisp} ${ver}.zip`;
