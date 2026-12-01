@@ -406,7 +406,15 @@ jobs:
                 if [[ "$REGION" == "CN" ]]; then
                   os_tag="COS"
                 else
-                  os_tag="${region_disp} OOS+COS ODM"
+                  major_ver=""
+                  if [[ "$ver" =~ ([0-9]+)\.[0-9]+ ]]; then
+                    major_ver="${BASH_REMATCH[1]}"
+                  fi
+                  if [[ -n "$major_ver" ]] && (( 10#$major_ver >= 17 )); then
+                    os_tag="${region_disp} COS+CN ODM"
+                  else
+                    os_tag="${region_disp} OOS+COS ODM"
+                  fi
                 fi
                 artifact_base="${ftype_name} A6T ${os_tag} ${ver}"
                 ;;

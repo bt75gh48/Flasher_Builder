@@ -419,7 +419,7 @@ def handle_reject_callback(cq: dict, target_uid: str):
     print(f"[-] User {target_uid} request rejected by {admin_id}")
 
 
-def handle_check_status_callback(cq: dict, target_uid: str):
+def handle_check_status_callback(cq: dict):
     cq_id = cq["id"]
     from_user = cq.get("from", {})
     user_id = str(from_user.get("id", ""))
@@ -564,8 +564,7 @@ def poll_updates():
                         target_uid = data.split("auth_rejc:")[1]
                         handle_reject_callback(cq, target_uid)
                     elif data.startswith("check_status:"):
-                        target_uid = data.split("check_status:")[1]
-                        handle_check_status_callback(cq, target_uid)
+                        handle_check_status_callback(cq)
                     elif data == "admin_whitelist":
                         handle_admin_whitelist_callback(cq)
                     continue
@@ -590,7 +589,7 @@ def poll_updates():
                         continue
                     elif text.startswith("/auth"):
                         parts = text.split()
-                        if len(parts) >= 2:
+                        if len(parts) >= 2 and parts[1].strip().isdigit():
                             target_id = parts[1].strip()
                             add_authorized_user(target_id, name="Manual Auth", authorized_by=user_id)
                             send_api_request("sendMessage", {
@@ -622,7 +621,7 @@ def poll_updates():
                         continue
                     elif text.startswith("/revoke"):
                         parts = text.split()
-                        if len(parts) >= 2:
+                        if len(parts) >= 2 and parts[1].strip().isdigit():
                             target_id = parts[1].strip()
                             if remove_authorized_user(target_id):
                                 send_api_request("sendMessage", {
