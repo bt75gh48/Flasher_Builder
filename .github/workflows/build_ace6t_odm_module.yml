@@ -1,0 +1,148 @@
+name: Build Ace 6T ODM Module (KSU Next / Magisk)
+run-name: Ace 6T CN ODM Module • ${{ inputs.ota_version || 'custom-url' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      ota_version:
+        description: "Catalog OTA Version for Ace 6T CN (e.g. 'latest', '17.0.1.200', '16.0.10.500'; used if ota_url is empty)"
+        type: string
+        required: false
+        default: "latest"
+      ota_url:
+        description: "Direct China ColorOS FULL OTA.zip URL (optional, overrides Catalog OTA Version)"
+        type: string
+        required: false
+      module_version:
+        description: "Module version override in module.prop (optional, defaults to v<OTA_VERSION>)"
+        type: string
+        required: false
+      release_tag:
+        description: "GitHub Release tag (optional, defaults to ace6t-odm-<OTA_VERSION>)"
+        type: string
+        required: false
+      prerelease:
+        description: "Mark GitHub Release as prerelease"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-module:
+    name: Build Ace 6T CN ODM Module
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Prepare tools and erofs-utils
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x otaripper/otaripper
+          sudo apt-get update
+          sudo apt-get install -y erofs-utils
+
+      - name: Stream odm.img from selected Ace 6T China ColorOS OTA
+        env:
+          INPUT_OTA_VER: ${{ inputs.ota_version }}
+          INPUT_OTA_URL: ${{ inputs.ota_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/build_ace6t_odm_module.py prepare-odm \
+            --repo "$GITHUB_WORKSPACE" \
+            --work-dir "$RUNNER_TEMP/ace6t_odm_work" \
+            --ota-version "${INPUT_OTA_VER:-latest}" \
+            --ota-url "${INPUT_OTA_URL:-}" \
+            --github-env "$GITHUB_ENV"
+
+      - name: Extract ODM subtrees and package KSU Next / Magisk module
+        env:
+          INPUT_MODULE_VER: ${{ inputs.module_version }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mnt_dir="$RUNNER_TEMP/odm_mount"
+          ext_dir="$RUNNER_TEMP/odm_extracted"
+          out_dir="$RUNNER_TEMP/odm_out"
+          rm -rf "$mnt_dir" "$ext_dir" "$out_dir"
+          mkdir -p "$mnt_dir" "$out_dir"
+
+          mounted=0
+          cleanup() {
+            if [ "$mounted" -eq 1 ]; then
+              sudo umount "$mnt_dir" || true
+            fi
+          }
+          trap cleanup EXIT
+
+          odm_root=""
+          if sudo mount -o ro,loop "$ODM_IMG" "$mnt_dir"; then
+            mounted=1
+            odm_root="$mnt_dir"
+            echo "Mounted odm.img via loop mount."
+          else
+            echo "Loop mount failed; falling back to fsck.erofs extraction..."
+            fsck.erofs --extract="$ext_dir" "$ODM_IMG"
+            odm_root="$ext_dir"
+          fi
+
+          python3 scripts/build_ace6t_odm_module.py package-module \
+            --odm-root "$odm_root" \
+            --output-dir "$out_dir" \
+            --ota-version "$OTA_VERSION" \
+            --full-version "$OTA_FULL_VERSION" \
+            --security-patch "$SECURITY_PATCH" \
+            --module-version "${INPUT_MODULE_VER:-}" \
+            --release-tag "${INPUT_RELEASE_TAG:-}" \
+            --github-env "$GITHUB_ENV"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ace6T_CN_ODM_${{ env.OTA_VERSION }}
+          path: |
+            ${{ env.MODULE_ZIP }}
+            ${{ env.MODULE_SHA256_FILE }}
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Updating existing release $RELEASE_TAG..."
+            gh release upload "$RELEASE_TAG" "$MODULE_ZIP" "$MODULE_SHA256_FILE" \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+            gh release edit "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$MODULE_NAME" \
+              --notes-file "$RELEASE_NOTES_FILE"
+          else
+            echo "Creating release $RELEASE_TAG..."
+            extra_flags=()
+            if [[ "$PRERELEASE" == "true" ]]; then
+              extra_flags+=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" "$MODULE_ZIP" "$MODULE_SHA256_FILE" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "$MODULE_NAME" \
+              --notes-file "$RELEASE_NOTES_FILE" \
+              "${extra_flags[@]}"
+          fi
