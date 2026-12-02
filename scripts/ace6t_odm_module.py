@@ -36,6 +36,8 @@ ODM_FILES = (
     'etc/camera/oplus_eis_camera.vcfg',
 )
 
+TEMPLATES_DIR = Path(__file__).resolve().parent / 'ace6t_odm_templates'
+
 UPDATE_BINARY_SCRIPT = """#!/sbin/sh
 umask 022
 
@@ -57,108 +59,6 @@ mount /data 2>/dev/null
 [ -f /data/adb/magisk/util_functions.sh ] || require_new_magisk
 . /data/adb/magisk/util_functions.sh
 install_module
-exit 0
-"""
-
-CUSTOMIZE_TEMPLATE = """#!/system/bin/sh
-CHECK_SECURITY_PATCH=__CHECK_SECURITY_PATCH__
-MODULE_SECURITY_PATCH="__SECURITY_PATCH__"
-
-command -v abort >/dev/null 2>&1 || abort() {
-  ui_print "$1"
-  exit 1
-}
-
-ui_print "****************************************"
-ui_print "  OnePlus Ace 6T CN ODM Module"
-ui_print "  OTA Version   : __OTA_VERSION__"
-ui_print "  Security Patch: __SECURITY_PATCH__"
-ui_print "  Extracted     : __FILE_COUNT__ files"
-ui_print "****************************************"
-
-if [ "$CHECK_SECURITY_PATCH" = "1" ]; then
-  SYS_PATCH="$(getprop ro.build.version.security_patch 2>/dev/null | tr -d ' \\r\\n')"
-  if [ -z "$SYS_PATCH" ]; then
-    SYS_PATCH="$(getprop ro.system.build.security_patch 2>/dev/null | tr -d ' \\r\\n')"
-  fi
-  ui_print "- Checking system security patch..."
-  ui_print "  System : ${SYS_PATCH:-unknown}"
-  ui_print "  Module : $MODULE_SECURITY_PATCH"
-  if [ -z "$SYS_PATCH" ] || [ "$SYS_PATCH" != "$MODULE_SECURITY_PATCH" ]; then
-    abort "! Installation failed: system security patch (${SYS_PATCH:-unknown}) does not match module ODM ($MODULE_SECURITY_PATCH)."
-  fi
-  ui_print "- Security patch matched."
-else
-  ui_print "- Security patch check: skipped (disabled)"
-fi
-
-# Create empty override files matching Ace6TDV2_1_3/install/opt/cdr.sh
-mkdir -p "$MODPATH/odm/etc/camera" 2>/dev/null
-touch "$MODPATH/odm/etc/camera/oplus_camera_algo_traversal_config.json"
-touch "$MODPATH/odm/etc/camera/tele_inv_mapxy_33x25.bin"
-touch "$MODPATH/odm/etc/camera/tele_mapxy_33x25.bin"
-
-# Patch battery capacity to 8300 mAh matching Ace6TDV2_1_3/install/opt/power.sh
-DEV_ODM_POWER_XML="/odm/etc/power_profile/power_profile.xml"
-if [ -f "$DEV_ODM_POWER_XML" ]; then
-  mkdir -p "$MODPATH/odm/etc/power_profile" 2>/dev/null
-  sed '/<item name="battery.capacity">/s/>[0-9]*</>8300</' "$DEV_ODM_POWER_XML" > "$MODPATH/odm/etc/power_profile/power_profile.xml"
-  ui_print "- Patched power_profile.xml battery capacity to 8300 mAh."
-fi
-
-set_perm_recursive "$MODPATH" 0 0 0755 0644
-set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
-
-[ -d "$MODPATH/odm/lib64/camera" ] && chcon -R u:object_r:vendor_file:s0 "$MODPATH/odm/lib64/camera" 2>/dev/null
-for dir in etc/camera etc/power_profile etc/devices_config etc/permissions etc/sensor etc/temperature_profile firmware; do
-  [ -d "$MODPATH/odm/$dir" ] && chcon -R u:object_r:vendor_configs_file:s0 "$MODPATH/odm/$dir" 2>/dev/null
-done
-
-ui_print "- Ready. Reboot to apply Ace 6T CN ODM files."
-"""
-
-POST_FS_DATA_SCRIPT = """#!/system/bin/sh
-MODDIR="${0%/*}"
-SRC_DIR="$MODDIR/odm"
-TARGET_DIR="/odm"
-
-[ -d "$SRC_DIR" ] || exit 0
-[ -d "$TARGET_DIR" ] || exit 0
-
-[ -d "$SRC_DIR/lib64/camera" ] && chcon -R u:object_r:vendor_file:s0 "$SRC_DIR/lib64/camera" 2>/dev/null
-for dir in etc/camera etc/power_profile etc/devices_config etc/permissions etc/sensor etc/temperature_profile firmware; do
-  [ -d "$SRC_DIR/$dir" ] && chcon -R u:object_r:vendor_configs_file:s0 "$SRC_DIR/$dir" 2>/dev/null
-done
-
-DIR_MOUNTS="
-lib64/camera
-etc/camera/config
-etc/devices_config
-etc/sensor
-etc/permissions
-etc/temperature_profile
-firmware/fastchg
-"
-
-for rel_dir in $DIR_MOUNTS; do
-  if [ -d "$SRC_DIR/$rel_dir" ] && [ -d "$TARGET_DIR/$rel_dir" ]; then
-    mount --bind "$SRC_DIR/$rel_dir" "$TARGET_DIR/$rel_dir"
-  fi
-done
-
-find "$SRC_DIR" -type f | while IFS= read -r src_file; do
-  rel_path="${src_file#$SRC_DIR/}"
-  case "$rel_path" in
-    lib64/camera/*|etc/camera/config/*|etc/devices_config/*|etc/sensor/*|etc/permissions/*|etc/temperature_profile/*|firmware/fastchg/*)
-      continue
-      ;;
-  esac
-  target_file="$TARGET_DIR/$rel_path"
-  if [ -f "$target_file" ]; then
-    mount --bind "$src_file" "$target_file"
-  fi
-done
-
 exit 0
 """
 
@@ -364,16 +264,22 @@ def package_module(args) -> Path:
     )
     write_lf(stage_dir / 'module.prop', module_prop)
     write_lf(stage_dir / 'system.prop', 'ro.vendor.oplus.market.name=OnePlus Ace 6T\n')
-    write_lf(stage_dir / 'skip_mount', '')
-    customize_script = (
-        CUSTOMIZE_TEMPLATE
-        .replace('__CHECK_SECURITY_PATCH__', '1' if check_security_patch else '0')
-        .replace('__OTA_VERSION__', ota_version)
-        .replace('__SECURITY_PATCH__', security_patch)
-        .replace('__FILE_COUNT__', str(file_count))
-    )
-    write_lf(stage_dir / 'customize.sh', customize_script)
-    write_lf(stage_dir / 'post-fs-data.sh', POST_FS_DATA_SCRIPT)
+
+    if not TEMPLATES_DIR.is_dir():
+        raise RuntimeError(f'Missing module templates directory: {TEMPLATES_DIR}')
+    for tmpl_file in sorted(p for p in TEMPLATES_DIR.rglob('*') if p.is_file()):
+        rel = tmpl_file.relative_to(TEMPLATES_DIR)
+        text = tmpl_file.read_text(encoding='utf-8').replace('\r\n', '\n')
+        if rel.as_posix() == 'customize.sh':
+            text = (
+                text
+                .replace('__CHECK_SECURITY_PATCH__', '1' if check_security_patch else '0')
+                .replace('__OTA_VERSION__', ota_version)
+                .replace('__SECURITY_PATCH__', security_patch)
+                .replace('__FILE_COUNT__', str(file_count))
+            )
+        write_lf(stage_dir / rel, text)
+
     write_lf(stage_dir / 'META-INF/com/google/android/updater-script', '#MAGISK\n')
     write_lf(stage_dir / 'META-INF/com/google/android/update-binary', UPDATE_BINARY_SCRIPT)
 
@@ -381,17 +287,13 @@ def package_module(args) -> Path:
     zip_path = output_dir / zip_name
     zip_path.unlink(missing_ok=True)
 
-    exec_paths = {
-        'customize.sh',
-        'post-fs-data.sh',
-        'META-INF/com/google/android/update-binary',
-    }
     with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for file_path in sorted(p for p in stage_dir.rglob('*') if p.is_file()):
             arcname = file_path.relative_to(stage_dir).as_posix()
             info = zipfile.ZipInfo(arcname)
             info.compress_type = zipfile.ZIP_DEFLATED
-            mode = 0o755 if arcname in exec_paths else 0o644
+            is_exec = arcname.endswith('.sh') or arcname == 'META-INF/com/google/android/update-binary'
+            mode = 0o755 if is_exec else 0o644
             info.external_attr = (0o100000 | mode) << 16
             zf.writestr(info, file_path.read_bytes())
 
@@ -406,7 +308,8 @@ def package_module(args) -> Path:
         f'- **Source OTA:** `{full_version}` (China ColorOS)\n'
         f'- **Security Patch:** `{security_patch}`\n'
         f'- **Security Patch Check:** {patch_check_label}\n'
-        f'- **Compatibility:** KernelSU Next & Magisk\n'
+        f'- **Mount Modes:** `[1]` Static bind-mount · `[2]` OverlayFS Image · `[3]` Metamodule (auto, default, with Hot Apply support)\n'
+        f'- **Compatibility:** KernelSU Next (incl. FinaSU / NoMount / Hybrid Mount / Meta-OverlayFS) & Magisk\n'
         f'- **Module ID:** `ACE6T_CN_ODM` (`{module_version}` / `{version_code}`)\n'
         f'- **Extracted ODM Files:** {file_count} files ({raw_mib:.2f} MiB uncompressed, {size_mib:.2f} MiB ZIP)\n'
         f'- **SHA-256:** `{digest}`\n\n'
