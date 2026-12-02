@@ -37,7 +37,7 @@ const DEVICE_ALIAS = {
   'Oneplus Ace 6T': 'Ace6T',
 };
 
-const WORKFLOW_FILES = ['build_macan.yml', 'build_ace6t_odm.yml'];
+const WORKFLOW_FILES = ['build_macan.yml', 'build_ace6t_odm_test.yml'];
 
 const linkCache = new Map();
 const completedRunJobCache = new Map();
@@ -134,7 +134,7 @@ async function assertRunAccess(repo, runId, headers, auth) {
   const runResp = await fetch(`https://api.github.com/repos/${repo}/actions/runs/${runId}`, { headers });
   if (runResp.ok) {
     const runData = await runResp.json();
-    if (String(runData.path || '').endsWith('/build_ace6t_odm.yml')) {
+    if (String(runData.path || '').endsWith('/build_ace6t_odm_test.yml')) {
       return accessDeniedResponse('Access denied: ODM Module runs are restricted to the Owner.');
     }
   }
@@ -278,7 +278,7 @@ async function handleTrigger(request, env) {
 
   const repo = getRepo(env);
   const branch = env.GITHUB_BRANCH || 'main';
-  const workflowFile = isOdmModule ? 'build_ace6t_odm.yml' : 'build_macan.yml';
+  const workflowFile = isOdmModule ? 'build_ace6t_odm_test.yml' : 'build_macan.yml';
 
   const inputs = isOdmModule
     ? {
