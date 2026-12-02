@@ -122,11 +122,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          asset_name="$(basename "$MODULE_ZIP")"
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Updating existing release $RELEASE_TAG..."
             gh release upload "$RELEASE_TAG" "$MODULE_ZIP" \
               --repo "$GITHUB_REPOSITORY" \
               --clobber
+            stale_assets="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq ".assets[] | select((.name | endswith(\".zip\")) and .name != \"$asset_name\") | .name" 2>/dev/null || true)"
+            for stale in $stale_assets; do
+              echo "Removing stale release asset $stale..."
+              gh release delete-asset "$RELEASE_TAG" "$stale" --repo "$GITHUB_REPOSITORY" --yes || true
+            done
             gh release edit "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --title "$MODULE_NAME" \
@@ -146,7 +152,7 @@ jobs:
           fi
 
           release_url="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url --jq '.url' 2>/dev/null || true)"
-          asset_url="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.name | endswith(".zip")) | .url' 2>/dev/null | head -n1 || true)"
+          asset_url="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq ".assets[] | select(.name == \"$asset_name\") | .url" 2>/dev/null | head -n1 || true)"
           if [ -n "$release_url" ]; then
             echo "Release URL: $release_url"
             echo "::notice title=release_url::$release_url"
