@@ -21,7 +21,13 @@ const BUILDER_MAP = {
   'Regional Flasher|15R|IN': 'BUILD_REGIONAL',
   'Regional Flasher|15R|GLO': 'BUILD_REGIONAL',
   'Regional Flasher|15R|EU': 'BUILD_REGIONAL',
+  'ODM Module|Ace6T|CN': 'BUILD_ACE6T_ODM',
 };
+
+const WORKFLOW_FILES = [
+  'build_macan.yml',
+  'build_ace6t_odm.yml',
+];
 
 const DEVICE_ALIAS = {
   'Oneplus 15R': '15R',
@@ -111,6 +117,8 @@ async function handleAuthStatus(request, env) {
       can_view_runs: false,
       can_cancel: false,
       can_view_github: false,
+      is_owner: false,
+      can_build_odm_module: false,
       error: auth.error
     });
   }
@@ -124,7 +132,9 @@ async function handleAuthStatus(request, env) {
     can_trigger: auth.canTrigger,
     can_view_runs: auth.canViewRuns,
     can_cancel: auth.canCancel,
-    can_view_github: auth.canViewGithub
+    can_view_github: auth.canViewGithub,
+    is_owner: auth.isOwner,
+    can_build_odm_module: auth.canBuildOdmModule
   });
 }
 
@@ -159,7 +169,9 @@ async function handleTrigger(request, env) {
     bloat_static_odm,
     upload_to,
     gofile_api_key,
-    notify_telegram
+    notify_telegram,
+    check_security_patch,
+    prerelease
   } = body;
 
   const devShort = DEVICE_ALIAS[device];
@@ -182,23 +194,38 @@ async function handleTrigger(request, env) {
     return jsonResponse({ error: 'Server misconfiguration: GITHUB_PAT secret is missing' }, 500);
   }
 
-  const inputs = {
-    device: String(device),
-    flasher_type: String(flasher_type),
-    region: String(region),
-    ota_version: ota_url ? '' : String(ota_version || 'latest').trim(),
-    ota_url: String(ota_url || '').trim(),
-    bloat_static_odm: String(bloat_static_odm === '1' ? '1' : '0'),
-    upload_to: String(upload_to === 'Artifact Only' ? 'Artifact Only' : 'Gofile'),
-    notify_telegram: notify_telegram === true || notify_telegram === 'true'
-  };
+  const isOdmModule = flasher_type === 'ODM Module';
+  if (isOdmModule && !auth.canBuildOdmModule) {
+    return jsonResponse({
+      error: 'Access denied: ODM Module builds are restricted to the Owner.'
+    }, 403);
+  }
+  const workflowFile = isOdmModule ? 'build_ace6t_odm.yml' : 'build_macan.yml';
 
-  if (gofile_api_key && gofile_api_key.trim()) {
+  const inputs = isOdmModule
+    ? {
+        ota_version: ota_url ? '' : String(ota_version || 'latest').trim(),
+        ota_url: String(ota_url || '').trim(),
+        check_security_patch: check_security_patch !== false && check_security_patch !== 'false',
+        prerelease: prerelease === true || prerelease === 'true'
+      }
+    : {
+        device: String(device),
+        flasher_type: String(flasher_type),
+        region: String(region),
+        ota_version: ota_url ? '' : String(ota_version || 'latest').trim(),
+        ota_url: String(ota_url || '').trim(),
+        bloat_static_odm: String(bloat_static_odm === '1' ? '1' : '0'),
+        upload_to: String(upload_to === 'Artifact Only' ? 'Artifact Only' : 'Gofile'),
+        notify_telegram: notify_telegram === true || notify_telegram === 'true'
+      };
+
+  if (!isOdmModule && gofile_api_key && gofile_api_key.trim()) {
     inputs.gofile_api_key = gofile_api_key.trim();
   }
 
   // Dispatch workflow run to GitHub REST API
-  const ghEndpoint = `https://api.github.com/repos/${repo}/actions/workflows/build_macan.yml/dispatches`;
+  const ghEndpoint = `https://api.github.com/repos/${repo}/actions/workflows/${workflowFile}/dispatches`;
   const ghResp = await fetch(ghEndpoint, {
     method: 'POST',
     headers: {
@@ -237,18 +264,30 @@ async function handleTrigger(request, env) {
         ? `🔗 <b>Custom OTA URL:</b> <code>${escapeHtml(inputs.ota_url)}</code>`
         : `📦 <b>OTA Version:</b> <code>${escapeHtml(inputs.ota_version || 'latest')}</code>`;
 
-      const odmInfo = inputs.bloat_static_odm === '1' ? 'Enabled' : 'Disabled';
+      let extraInfo;
+      if (isOdmModule) {
+        const patchGuard = inputs.check_security_patch ? 'Enabled' : 'Disabled';
+        const releaseType = inputs.prerelease ? 'Prerelease' : 'Latest / Stable';
+        extraInfo =
+          `🛡️ <b>Security Patch Check:</b> ${patchGuard}\n` +
+          `🏷️ <b>Release Type:</b> ${releaseType}\n` +
+          `☁️ <b>Destination:</b> GitHub Release`;
+      } else {
+        const odmInfo = inputs.bloat_static_odm === '1' ? 'Enabled' : 'Disabled';
+        extraInfo =
+          `🧩 <b>Static ODM:</b> ${odmInfo}\n` +
+          `☁️ <b>Destination:</b> ${escapeHtml(inputs.upload_to)}`;
+      }
 
       const notifyMsg =
         `${title}\n\n` +
         `👤 <b>Triggered By:</b> ${userLabel}${uName}\n` +
         `🆔 <b>User ID:</b> <code>${uId}</code>\n` +
-        `📱 <b>Device:</b> <code>${escapeHtml(inputs.device)}</code>\n` +
-        `⚡ <b>Flasher:</b> <code>${escapeHtml(inputs.flasher_type)}</code>\n` +
-        `🌍 <b>Region:</b> <code>${escapeHtml(inputs.region)}</code>\n` +
+        `📱 <b>Device:</b> <code>${escapeHtml(device)}</code>\n` +
+        `⚡ <b>Flasher:</b> <code>${escapeHtml(flasher_type)}</code>\n` +
+        `🌍 <b>Region:</b> <code>${escapeHtml(region)}</code>\n` +
         `${otaInfo}\n` +
-        `🧩 <b>Static ODM:</b> ${odmInfo}\n` +
-        `☁️ <b>Destination:</b> ${escapeHtml(inputs.upload_to)}\n` +
+        `${extraInfo}\n` +
         `⏰ <b>Time:</b> ${new Date().toUTCString()}`;
 
       await sendTelegramApi(botToken, 'sendMessage', {
@@ -317,6 +356,16 @@ async function handleCancelRun(request, env) {
   };
 
   try {
+    if (!auth.canBuildOdmModule) {
+      const runResp = await fetch(`https://api.github.com/repos/${repo}/actions/runs/${runId}`, { headers });
+      if (runResp.ok) {
+        const runData = await runResp.json();
+        if (String(runData.path || '').endsWith('/build_ace6t_odm.yml')) {
+          return jsonResponse({ error: 'Access denied: ODM Module runs are restricted to the Owner.' }, 403);
+        }
+      }
+    }
+
     const ghResp = await fetch(ghEndpoint, {
       method: 'POST',
       headers
@@ -406,7 +455,6 @@ async function handleGetRuns(request, env) {
 
   const repo = env.GITHUB_REPO || 'bt75gh48/Flasher_Builder';
   const pat = env.GITHUB_PAT;
-  const ghEndpoint = `https://api.github.com/repos/${repo}/actions/workflows/build_macan.yml/runs?per_page=12`;
   const headers = {
     'Accept': 'application/vnd.github+json',
     'User-Agent': 'FlasherBuilder-MiniApp/2.0',
@@ -417,16 +465,35 @@ async function handleGetRuns(request, env) {
     headers['Authorization'] = `Bearer ${pat}`;
   }
 
-  const ghResp = await fetch(ghEndpoint, { headers });
-  if (!ghResp.ok) {
-    const errText = await ghResp.text();
-    return jsonResponse({ error: `GitHub API error (${ghResp.status}): ${errText}` }, ghResp.status);
+  const workflowsToFetch = auth.canBuildOdmModule ? WORKFLOW_FILES : ['build_macan.yml'];
+  const responses = await Promise.all(
+    workflowsToFetch.map(async (wf) => {
+      const ghEndpoint = `https://api.github.com/repos/${repo}/actions/workflows/${wf}/runs?per_page=10`;
+      const resp = await fetch(ghEndpoint, { headers });
+      return { wf, resp };
+    })
+  );
+
+  const primary = responses[0];
+  if (!primary.resp.ok) {
+    const errText = await primary.resp.text();
+    return jsonResponse({ error: `GitHub API error (${primary.resp.status}): ${errText}` }, primary.resp.status);
   }
 
-  const data = await ghResp.json();
-  const rawRuns = data.workflow_runs || [];
+  const mergedRuns = [];
+  let totalCount = 0;
+  for (const { resp } of responses) {
+    if (!resp.ok) continue;
+    const wfData = await resp.json();
+    totalCount += Number(wfData.total_count || 0);
+    if (Array.isArray(wfData.workflow_runs)) {
+      mergedRuns.push(...wfData.workflow_runs);
+    }
+  }
+  mergedRuns.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  const rawRuns = mergedRuns.slice(0, 12);
 
-  // Concurrently enrich the top runs with live progress & Gofile URL
+  // Concurrently enrich the top runs with live progress & download links
   const enrichedRuns = await Promise.all(
     rawRuns.map(async (r, index) => {
       const runItem = {
@@ -445,7 +512,9 @@ async function handleGetRuns(request, env) {
         completed_steps: 0,
         total_steps: 0,
         progress_percent: r.status === 'completed' ? 100 : 0,
-        gofile_url: null
+        gofile_url: null,
+        release_url: null,
+        release_download_url: null
       };
 
       // Enrich active runs, queued runs, and the latest 5 completed runs
@@ -479,7 +548,10 @@ async function handleGetRuns(request, env) {
               }
 
               if (job.id) {
-                runItem.gofile_url = await fetchGofileUrlForJob(repo, job.id, headers);
+                const links = await fetchDownloadLinksForJob(repo, job.id, headers);
+                runItem.gofile_url = links.gofile_url;
+                runItem.release_url = auth.canViewGithub ? links.release_url : null;
+                runItem.release_download_url = links.release_download_url;
               }
             }
           }
@@ -491,7 +563,7 @@ async function handleGetRuns(request, env) {
   );
 
   return jsonResponse({
-    total_count: data.total_count,
+    total_count: totalCount,
     can_view_github: auth.canViewGithub,
     can_cancel: auth.canCancel,
     workflow_runs: enrichedRuns
@@ -534,6 +606,16 @@ async function handleGetRunDetails(request, env) {
   }
 
   try {
+    if (!auth.canBuildOdmModule) {
+      const runResp = await fetch(`https://api.github.com/repos/${repo}/actions/runs/${runId}`, { headers });
+      if (runResp.ok) {
+        const runData = await runResp.json();
+        if (String(runData.path || '').endsWith('/build_ace6t_odm.yml')) {
+          return jsonResponse({ error: 'Access denied: ODM Module runs are restricted to the Owner.' }, 403);
+        }
+      }
+    }
+
     const jobsResp = await fetch(`https://api.github.com/repos/${repo}/actions/runs/${runId}/jobs`, { headers });
     if (!jobsResp.ok) {
       const errText = await jobsResp.text();
@@ -579,9 +661,9 @@ async function handleGetRunDetails(request, env) {
       progressPercent = inProgressStep ? Math.min(95, Math.max(5, rawPercent + Math.round(50 / totalSteps))) : rawPercent;
     }
 
-    let gofileUrl = null;
+    let links = { gofile_url: null, release_url: null, release_download_url: null };
     if (job.id) {
-      gofileUrl = await fetchGofileUrlForJob(repo, job.id, headers);
+      links = await fetchDownloadLinksForJob(repo, job.id, headers);
     }
 
     return jsonResponse({
@@ -597,7 +679,9 @@ async function handleGetRunDetails(request, env) {
       completed_steps: completedSteps,
       active_step: activeStep,
       progress_percent: progressPercent,
-      gofile_url: gofileUrl,
+      gofile_url: links.gofile_url,
+      release_url: auth.canViewGithub ? links.release_url : null,
+      release_download_url: links.release_download_url,
       started_at: job.started_at,
       completed_at: job.completed_at
     });
@@ -607,12 +691,18 @@ async function handleGetRunDetails(request, env) {
 }
 
 /**
- * Fetch Gofile Download URL from GitHub Check Run Annotations
+ * Fetch Gofile / GitHub Release Download URLs from GitHub Check Run Annotations
  */
-async function fetchGofileUrlForJob(repo, jobId, headers) {
+async function fetchDownloadLinksForJob(repo, jobId, headers) {
   if (gofileCache.has(jobId)) {
     return gofileCache.get(jobId);
   }
+
+  const links = {
+    gofile_url: null,
+    release_url: null,
+    release_download_url: null
+  };
 
   try {
     const annotResp = await fetch(`https://api.github.com/repos/${repo}/check-runs/${jobId}/annotations`, { headers });
@@ -620,26 +710,31 @@ async function fetchGofileUrlForJob(repo, jobId, headers) {
       const annotations = await annotResp.json();
       if (Array.isArray(annotations)) {
         for (const ann of annotations) {
-          if (ann.title === 'gofile_download_url' && ann.message) {
-            const url = ann.message.trim();
-            gofileCache.set(jobId, url);
-            return url;
+          const msg = (ann.message || '').trim();
+          if (!msg) continue;
+          if (ann.title === 'gofile_download_url') {
+            links.gofile_url = msg;
+          } else if (ann.title === 'release_url') {
+            links.release_url = msg;
+          } else if (ann.title === 'release_download_url') {
+            links.release_download_url = msg;
+          } else if (!links.gofile_url) {
+            const match = msg.match(/https:\/\/gofile\.io\/d\/[a-zA-Z0-9_-]+/);
+            if (match) {
+              links.gofile_url = match[0];
+            }
           }
-          // Also match regex pattern if formatted differently
-          const match = (ann.message || '').match(/https:\/\/gofile\.io\/d\/[a-zA-Z0-9_-]+/);
-          if (match) {
-            const url = match[0];
-            gofileCache.set(jobId, url);
-            return url;
-          }
+        }
+        if (links.gofile_url || links.release_url || links.release_download_url) {
+          gofileCache.set(jobId, links);
         }
       }
     }
   } catch (err) {
-    console.warn('Error querying annotations for Gofile link:', err);
+    console.warn('Error querying annotations for download links:', err);
   }
 
-  return null;
+  return links;
 }
 
 /**
@@ -814,8 +909,10 @@ async function checkUserPermissions(user, env, devMode = false) {
   const canViewRuns = isWhitelisted || publicAccess;
   const canCancel = isWhitelisted || publicAccess;
 
-  // View GitHub link is strictly and ONLY visible for the Owner (OWNER_TELEGRAM_ID)
-  const canViewGithub = devMode ? true : isOwner(userId, env);
+  // Owner-only capabilities (OWNER_TELEGRAM_ID)
+  const isOwnerUser = devMode ? true : isOwner(userId, env);
+  const canViewGithub = isOwnerUser;
+  const canBuildOdmModule = isOwnerUser;
 
   return {
     isWhitelisted,
@@ -823,6 +920,8 @@ async function checkUserPermissions(user, env, devMode = false) {
     canViewRuns,
     canCancel,
     canViewGithub,
+    isOwner: isOwnerUser,
+    canBuildOdmModule,
     publicAccess
   };
 }

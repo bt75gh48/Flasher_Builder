@@ -14,6 +14,8 @@ const state = {
   upload_to: 'Gofile',
   gofile_api_key: '',
   notify_telegram: true,
+  check_security_patch: true,
+  prerelease: false,
   isCustomUrl: false
 };
 
@@ -25,6 +27,7 @@ let canUserTrigger = false;
 let canUserViewRuns = false;
 let canUserCancel = false;
 let canUserViewGithub = false;
+let canUserBuildOdmModule = false;
 
 // Device & Builder Matrix matching build_macan.yml
 const DEVICE_MAP = {
@@ -42,6 +45,7 @@ const BUILDER_MAP = {
   'Regional Flasher|15R|IN': 'BUILD_REGIONAL',
   'Regional Flasher|15R|GLO': 'BUILD_REGIONAL',
   'Regional Flasher|15R|EU': 'BUILD_REGIONAL',
+  'ODM Module|Ace6T|CN': 'BUILD_ACE6T_ODM',
 };
 
 // =========================================================================
@@ -106,6 +110,15 @@ async function checkAuthStatus() {
         canUserViewRuns = Boolean(data.can_view_runs);
         canUserCancel = Boolean(data.can_cancel ?? data.can_trigger);
         canUserViewGithub = Boolean(data.can_view_github);
+        canUserBuildOdmModule = Boolean(data.can_build_odm_module ?? data.is_owner ?? data.can_view_github);
+
+        const runsSubtitle = document.getElementById('runs-workflows-subtitle');
+        if (runsSubtitle) {
+          runsSubtitle.textContent = canUserBuildOdmModule
+            ? 'Workflows: Build Macan • Ace 6T ODM'
+            : 'Workflow: Build Macan';
+        }
+        validateMatrix();
 
         if (canUserViewRuns) {
           runsBtn.classList.remove('hidden');
@@ -142,6 +155,10 @@ async function checkAuthStatus() {
   canUserTrigger = false;
   canUserViewRuns = false;
   canUserViewGithub = false;
+  canUserBuildOdmModule = false;
+  const runsSubtitle = document.getElementById('runs-workflows-subtitle');
+  if (runsSubtitle) runsSubtitle.textContent = 'Workflow: Build Macan';
+  validateMatrix();
   runsBtn.classList.add('hidden');
   runsBtn.classList.remove('flex');
 
@@ -174,14 +191,28 @@ function getOtaTargets(device, kind, region) {
 function validateMatrix() {
   const devShort = DEVICE_MAP[state.device]?.alias || '15R';
   const regionalBtn = document.getElementById('btn-regional-flasher');
+  const odmBtn = document.getElementById('btn-odm-module');
   const ace6tNote = document.getElementById('ace6t-flasher-note');
+  const gloBtn = document.getElementById('btn-region-glo');
   const euBtn = document.getElementById('btn-region-eu');
+  const inBtn = document.getElementById('btn-region-in');
   const cnBtn = document.getElementById('btn-region-cn');
   const regionWarn = document.getElementById('region-warning');
+  const odmOptionsCard = document.getElementById('odm-module-options-card');
+  const advOptionsCard = document.getElementById('advanced-options-card');
 
-  // Rule 1: Ace 6T does not support Regional Flasher
+  // Rule 1: Flasher type availability per device and owner permission
+  if (odmBtn) {
+    odmBtn.classList.toggle('hidden', !canUserBuildOdmModule);
+  }
+  if (!canUserBuildOdmModule && state.flasher_type === 'ODM Module') {
+    state.flasher_type = 'Super Flasher';
+    syncButtonChoices('.flasher-btn', 'data-flasher', state.flasher_type);
+  }
+
   if (devShort === 'Ace6T') {
     regionalBtn.classList.add('disabled-choice');
+    if (odmBtn) odmBtn.classList.toggle('disabled-choice', !canUserBuildOdmModule);
     ace6tNote.classList.remove('hidden');
     if (state.flasher_type === 'Regional Flasher') {
       state.flasher_type = 'Super Flasher';
@@ -189,13 +220,24 @@ function validateMatrix() {
     }
   } else {
     regionalBtn.classList.remove('disabled-choice');
+    if (odmBtn) odmBtn.classList.add('disabled-choice');
     ace6tNote.classList.add('hidden');
+    if (state.flasher_type === 'ODM Module') {
+      state.flasher_type = 'Super Flasher';
+      syncButtonChoices('.flasher-btn', 'data-flasher', state.flasher_type);
+    }
   }
 
-  // Rule 2: Region constraints per device
+  const isOdmModule = canUserBuildOdmModule && state.flasher_type === 'ODM Module';
+  if (odmOptionsCard) odmOptionsCard.classList.toggle('hidden', !isOdmModule);
+  if (advOptionsCard) advOptionsCard.classList.toggle('hidden', isOdmModule);
+
+  // Rule 2: Region constraints per device and flasher type
   if (devShort === '15R') {
-    cnBtn.classList.add('disabled-choice');
+    if (gloBtn) gloBtn.classList.remove('disabled-choice');
+    if (inBtn) inBtn.classList.remove('disabled-choice');
     euBtn.classList.remove('disabled-choice');
+    cnBtn.classList.add('disabled-choice');
     if (state.region === 'CN') {
       state.region = 'GLO';
       syncButtonChoices('.region-btn', 'data-region', state.region);
@@ -203,9 +245,24 @@ function validateMatrix() {
   } else if (devShort === 'Ace6T') {
     euBtn.classList.add('disabled-choice');
     cnBtn.classList.remove('disabled-choice');
-    if (state.region === 'EU') {
-      state.region = 'GLO';
-      syncButtonChoices('.region-btn', 'data-region', state.region);
+    if (isOdmModule) {
+      if (gloBtn) gloBtn.classList.add('disabled-choice');
+      if (inBtn) inBtn.classList.add('disabled-choice');
+      if (state.region !== 'CN') {
+        state.region = 'CN';
+        syncButtonChoices('.region-btn', 'data-region', state.region);
+      }
+      ace6tNote.innerHTML = '🧩 <b>ODM Module</b> extracts camera, sensor, thermal, fastchg &amp; permissions from Ace 6T CN <code>odm.img</code> and publishes a KernelSU Next / Magisk ZIP to GitHub Releases.';
+    } else {
+      if (gloBtn) gloBtn.classList.remove('disabled-choice');
+      if (inBtn) inBtn.classList.remove('disabled-choice');
+      if (state.region === 'EU') {
+        state.region = 'GLO';
+        syncButtonChoices('.region-btn', 'data-region', state.region);
+      }
+      ace6tNote.innerHTML = canUserBuildOdmModule
+        ? '⚠️ Ace 6T supports <b>Super Flasher</b> (with dynamic patch-matched ODM) and <b>ODM Module</b> (CN ColorOS).'
+        : '⚠️ Ace 6T currently supports <b>Super Flasher</b> only (with dynamic patch-matched ODM).';
     }
   }
 
@@ -275,6 +332,10 @@ function computeArtifactName() {
     }
   }
 
+  if (state.flasher_type === 'ODM Module') {
+    return `Ace6T_CN_ODM_Module_${ver}.zip`;
+  }
+
   const devModel = state.device === 'Oneplus Ace 6T' ? 'A6T' : '15R';
   const regionDisp = state.region === 'CN' ? 'COS' : state.region;
 
@@ -289,6 +350,10 @@ function updateArtifactPreview() {
   const name = computeArtifactName();
   const el = document.getElementById('preview-artifact');
   if (el) el.textContent = name;
+  const targetEl = document.getElementById('preview-target-label');
+  if (targetEl) {
+    targetEl.textContent = state.flasher_type === 'ODM Module' ? 'GitHub Release' : 'Target Output';
+  }
 }
 
 // =========================================================================
@@ -597,6 +662,20 @@ function setupEventListeners() {
     state.notify_telegram = e.target.checked;
   });
 
+  const checkPatchEl = document.getElementById('toggle-check-patch');
+  if (checkPatchEl) {
+    checkPatchEl.addEventListener('change', (e) => {
+      state.check_security_patch = e.target.checked;
+    });
+  }
+
+  const prereleaseEl = document.getElementById('toggle-prerelease');
+  if (prereleaseEl) {
+    prereleaseEl.addEventListener('change', (e) => {
+      state.prerelease = e.target.checked;
+    });
+  }
+
   // Trigger Button
   document.getElementById('btn-trigger').addEventListener('click', handleTriggerBuild);
 
@@ -676,6 +755,12 @@ async function handleTriggerBuild() {
     return;
   }
 
+  if (state.flasher_type === 'ODM Module' && !canUserBuildOdmModule) {
+    haptic('error');
+    showToast('ODM Module builds are restricted to the Owner', true);
+    return;
+  }
+
   const devShort = DEVICE_MAP[state.device]?.alias || '15R';
   const comboKey = `${state.flasher_type}|${devShort}|${state.region}`;
   if (!BUILDER_MAP[comboKey]) {
@@ -705,7 +790,9 @@ async function handleTriggerBuild() {
     bloat_static_odm: state.bloat_static_odm,
     upload_to: state.upload_to,
     gofile_api_key: state.gofile_api_key,
-    notify_telegram: state.notify_telegram
+    notify_telegram: state.notify_telegram,
+    check_security_patch: state.check_security_patch,
+    prerelease: state.prerelease
   };
 
   try {
@@ -894,10 +981,10 @@ async function fetchActionRuns(silent = false) {
         `;
       }
 
-      // 2. Gofile Download Link Card (if ready)
-      let gofileHtml = '';
+      // 2. Download Link Card (Gofile or GitHub Release)
+      let downloadHtml = '';
       if (run.gofile_url) {
-        gofileHtml = `
+        downloadHtml = `
           <div class="mt-2.5 p-3 rounded-xl bg-emerald-950/30 border border-emerald-500/30 space-y-2">
             <div class="flex items-center justify-between">
               <div class="flex items-center space-x-1.5 text-emerald-400 font-semibold text-xs">
@@ -914,6 +1001,31 @@ async function fetchActionRuns(silent = false) {
                 <span>⬇️ Download Package</span>
               </button>
               <button type="button" onclick="copyToClipboard('${escapeHtml(run.gofile_url)}')" class="py-1.5 px-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium rounded-lg text-xs flex items-center space-x-1 transition-colors">
+                <span>📋 Copy</span>
+              </button>
+            </div>
+          </div>
+        `;
+      } else if (run.release_download_url || run.release_url) {
+        const primaryUrl = run.release_download_url || run.release_url;
+        const primaryLabel = run.release_download_url ? '⬇️ Download Module ZIP' : '🏷️ Open GitHub Release';
+        downloadHtml = `
+          <div class="mt-2.5 p-3 rounded-xl bg-purple-950/30 border border-purple-500/30 space-y-2">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center space-x-1.5 text-purple-300 font-semibold text-xs">
+                <span class="text-sm">🧩</span>
+                <span>GitHub Release Ready</span>
+              </div>
+              <span class="px-1.5 py-0.5 rounded text-[9px] bg-purple-500/20 text-purple-200 font-mono">KSU Next / Magisk</span>
+            </div>
+            <div class="text-[10px] text-slate-300 bg-slate-950/80 p-1.5 rounded-lg border border-purple-500/20 truncate font-mono">
+              ${escapeHtml(primaryUrl)}
+            </div>
+            <div class="flex items-center space-x-2 pt-0.5">
+              <button type="button" onclick="openExternalLink('${escapeHtml(primaryUrl)}')" class="flex-1 py-1.5 px-3 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold rounded-lg text-xs shadow-md shadow-purple-950 flex items-center justify-center space-x-1.5 transition-all active:scale-[0.98]">
+                <span>${primaryLabel}</span>
+              </button>
+              <button type="button" onclick="copyToClipboard('${escapeHtml(primaryUrl)}')" class="py-1.5 px-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium rounded-lg text-xs flex items-center space-x-1 transition-colors">
                 <span>📋 Copy</span>
               </button>
             </div>
@@ -944,7 +1056,7 @@ async function fetchActionRuns(silent = false) {
           </div>
 
           ${progressBarHtml}
-          ${gofileHtml}
+          ${downloadHtml}
 
           <!-- Cancel Action Build Button (for Active Runs) -->
           ${(isRunning || isQueued) && canUserCancel ? `
