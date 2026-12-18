@@ -1,0 +1,212 @@
+name: Extract ROM Files (APK / JAR)
+run-name: Extract Files • ${{ inputs.device }} • ${{ inputs.region }} • ${{ inputs.ota_version || 'custom-url' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: "Device (used for catalog lookup when ota_url is empty)"
+        type: choice
+        required: true
+        options:
+          - Oneplus 15R
+          - Oneplus Ace 6T
+        default: Oneplus 15R
+      region:
+        description: "Region (used for catalog lookup when ota_url is empty)"
+        type: choice
+        required: true
+        options:
+          - GLO
+          - EU
+          - IN
+          - CN
+        default: GLO
+      ota_version:
+        description: "Catalog OTA Version (e.g. 'latest', '16.0.10.500'; used if ota_url is empty)"
+        type: string
+        required: false
+        default: "latest"
+      ota_url:
+        description: "Direct FULL OTA.zip URL (optional, overrides Catalog OTA Version)"
+        type: string
+        required: false
+      target_files:
+        description: "Comma-separated filenames to extract (APK/JAR inside partitions, or raw *.img like boot.img,init_boot.img)"
+        type: string
+        required: false
+        default: "framework.jar,framework-res.apk,oplus-framework-res.apk,services.jar,Settings.apk,SystemUI.apk"
+      partitions:
+        description: "Optional comma-separated partition override (blank = auto search order)"
+        type: string
+        required: false
+      upload_to:
+        description: "Upload To"
+        type: choice
+        required: true
+        options:
+          - Gofile
+          - Artifact Only
+        default: Gofile
+      gofile_api_key:
+        description: "Gofile API Key (optional, falls back to GOFILE_API_KEY secret)"
+        type: string
+        required: false
+      notify_telegram:
+        description: "Notify Telegram"
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  extract:
+    name: Extract • ${{ inputs.device }} • ${{ inputs.region }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Prepare tools and erofs-utils
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -f otaripper/otaripper ] && chmod +x otaripper/otaripper || true
+          sudo apt-get update
+          sudo apt-get install -y erofs-utils p7zip-full
+
+      - name: Search partitions and extract target APK/JAR files
+        env:
+          INPUT_DEVICE: ${{ inputs.device }}
+          INPUT_REGION: ${{ inputs.region }}
+          INPUT_OTA_VER: ${{ inputs.ota_version }}
+          INPUT_OTA_URL: ${{ inputs.ota_url }}
+          INPUT_TARGET_FILES: ${{ inputs.target_files }}
+          INPUT_PARTITIONS: ${{ inputs.partitions }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/extract_rom_files.py extract \
+            --repo "$GITHUB_WORKSPACE" \
+            --work-dir "$RUNNER_TEMP/extract_rom_work" \
+            --output-dir "$RUNNER_TEMP/extract_rom_out" \
+            --device "$INPUT_DEVICE" \
+            --region "$INPUT_REGION" \
+            --ota-version "${INPUT_OTA_VER:-latest}" \
+            --ota-url "${INPUT_OTA_URL:-}" \
+            --files "${INPUT_TARGET_FILES:-framework.jar,framework-res.apk,oplus-framework-res.apk,services.jar,Settings.apk,SystemUI.apk}" \
+            --partitions "${INPUT_PARTITIONS:-}" \
+            --zip-output \
+            --github-env "$GITHUB_ENV"
+
+      - name: Upload workflow artifact
+        if: ${{ inputs.upload_to == 'Artifact Only' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BUNDLE_NAME }}
+          path: ${{ env.ZIP_FILE }}
+          retention-days: 14
+
+      - name: Upload extracted files to Gofile
+        if: ${{ inputs.upload_to == 'Gofile' }}
+        env:
+          GOFILE_API_KEY_INPUT: ${{ inputs.gofile_api_key }}
+          GOFILE_API_KEY_SECRET: ${{ secrets.GOFILE_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api_key="${GOFILE_API_KEY_INPUT:-${GOFILE_API_KEY_SECRET:-}}"
+          [ -n "${ZIP_FILE:-}" ] && [ -f "$ZIP_FILE" ] || { echo "Bundle ZIP not found: ${ZIP_FILE:-}"; exit 1; }
+
+          python3 scripts/extract_rom_files.py upload-gofile \
+            --api-key "$api_key" \
+            --github-env "$GITHUB_ENV" \
+            "$ZIP_FILE"
+
+          gofile_url="$(grep '^GOFILE_DOWNLOAD_URL=' "$GITHUB_ENV" | tail -n1 | cut -d= -f2- || true)"
+          {
+            echo "### ⬇️ Extracted ROM Files (Gofile)"
+            echo "- **URL:** [${gofile_url}](${gofile_url})"
+            echo "- **Bundle:** \`${BUNDLE_NAME}\`"
+            echo "- **Found:** \`${FOUND_COUNT}/${TOTAL_COUNT}\`"
+            echo "- **Searched Partitions:** \`${SEARCHED_PARTITIONS}\`"
+            if [ -n "${MISSING_FILES:-}" ]; then
+              echo "- **Missing:** \`${MISSING_FILES}\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Telegram notify
+        if: ${{ inputs.upload_to == 'Gofile' }}
+        env:
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || '1593626807' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          INPUT_DEVICE: ${{ inputs.device }}
+          INPUT_REGION: ${{ inputs.region }}
+          INPUT_NOTIFY: ${{ inputs.notify_telegram }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$INPUT_NOTIFY" != "true" ]]; then
+            echo "ℹ️ Telegram: notify_telegram=false -> not sending."
+            exit 0
+          fi
+          if [[ -z "${TELEGRAM_BOT_TOKEN:-}" ]]; then
+            echo "⚠️ TELEGRAM_BOT_TOKEN secret not set -> skipping Telegram notify."
+            exit 0
+          fi
+
+          payload_path="$RUNNER_TEMP/tg_extract_payload.json"
+          PAYLOAD_PATH="$payload_path" python3 -c '
+          import html, json, os
+          chat_id = int(os.environ["TELEGRAM_CHAT_ID"])
+          device = html.escape(os.environ["INPUT_DEVICE"])
+          region = html.escape(os.environ["INPUT_REGION"])
+          version = html.escape(os.environ.get("OTA_VERSION", "unknown"))
+          found = html.escape(os.environ.get("FOUND_COUNT", "0"))
+          total = html.escape(os.environ.get("TOTAL_COUNT", "0"))
+          parts = html.escape(os.environ.get("SEARCHED_PARTITIONS", ""))
+          missing = os.environ.get("MISSING_FILES", "").strip()
+          gofile_url = os.environ["GOFILE_DOWNLOAD_URL"]
+
+          text = (
+              "📦 <b>ROM Files Extracted</b>\n"
+              f"📱 <b>Device</b>  <code>{device}</code>\n"
+              f"🌍 <b>Region</b>  <code>{region}</code>\n"
+              f"🏷️ <b>Version</b> <code>{version}</code>\n"
+              f"✅ <b>Found</b>   <code>{found}/{total}</code>\n"
+              f"🗂️ <b>Checked</b> <code>{parts}</code>"
+          )
+          if missing:
+              text += f"\n⚠️ <b>Missing</b> <code>{html.escape(missing)}</code>"
+          text += "\n\n⬇️ Download from Gofile below."
+
+          payload = {
+              "chat_id": chat_id,
+              "text": text,
+              "parse_mode": "HTML",
+              "disable_web_page_preview": True,
+              "reply_markup": {"inline_keyboard": [[{"text": "⬇️ Download (Gofile)", "url": gofile_url}]]},
+          }
+          with open(os.environ["PAYLOAD_PATH"], "w", encoding="utf-8") as f:
+              json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+          '
+
+          curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            -H "Content-Type: application/json; charset=utf-8" \
+            --data-binary "@${payload_path}"
+          echo "✅ Telegram notification sent."
+
+      - name: Cleanup runner workspace
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/extract_rom_work" "$RUNNER_TEMP/extract_rom_out" || true

@@ -30,14 +30,20 @@ const BUILDER_MAP = new Set([
   'Regional Flasher|15R|GLO',
   'Regional Flasher|15R|EU',
   'ODM Module|Ace6T|CN',
+  'Extract Files|15R|EU',
+  'Extract Files|15R|GLO',
+  'Extract Files|15R|IN',
+  'Extract Files|Ace6T|CN',
 ]);
+
+const DEFAULT_EXTRACT_FILES = 'framework.jar,framework-res.apk,oplus-framework-res.apk,services.jar,Settings.apk,SystemUI.apk';
 
 const DEVICE_ALIAS = {
   'Oneplus 15R': '15R',
   'Oneplus Ace 6T': 'Ace6T',
 };
 
-const WORKFLOW_FILES = ['build_macan.yml', 'build_ace6t_odm.yml'];
+const WORKFLOW_FILES = ['build_macan.yml', 'build_ace6t_odm.yml', 'extract_rom_files2.yml'];
 
 const linkCache = new Map();
 const completedRunJobCache = new Map();
@@ -130,12 +136,16 @@ function githubUpstreamErrorResponse(status, errText) {
 }
 
 async function assertRunAccess(repo, runId, headers, auth) {
-  if (auth.canBuildOdmModule) return null;
+  if (auth.canBuildOdmModule && auth.canExtractFiles) return null;
   const runResp = await fetch(`https://api.github.com/repos/${repo}/actions/runs/${runId}`, { headers });
   if (runResp.ok) {
     const runData = await runResp.json();
-    if (String(runData.path || '').endsWith('/build_ace6t_odm.yml')) {
+    const runPath = String(runData.path || '');
+    if (!auth.canBuildOdmModule && runPath.endsWith('/build_ace6t_odm.yml')) {
       return accessDeniedResponse('Access denied: ODM Module runs are restricted to the Owner.');
+    }
+    if (!auth.canExtractFiles && runPath.endsWith('/extract_rom_files2.yml')) {
+      return accessDeniedResponse('Access denied: Extract Files runs are restricted to the Owner.');
     }
   }
   return null;
@@ -224,6 +234,7 @@ async function handleAuthStatus(request, env) {
       can_view_github: false,
       is_owner: false,
       can_build_odm_module: false,
+      can_extract_files: false,
       error: auth.error
     });
   }
@@ -239,7 +250,8 @@ async function handleAuthStatus(request, env) {
     can_cancel: auth.canCancel,
     can_view_github: auth.canViewGithub,
     is_owner: auth.isOwner,
-    can_build_odm_module: auth.canBuildOdmModule
+    can_build_odm_module: auth.canBuildOdmModule,
+    can_extract_files: auth.canExtractFiles
   });
 }
 
@@ -258,19 +270,27 @@ async function handleTrigger(request, env) {
   const {
     device, flasher_type, region, ota_version, ota_url,
     bloat_static_odm, upload_to, gofile_api_key, notify_telegram,
-    check_security_patch, prerelease
+    check_security_patch, prerelease,
+    target_files, partitions
   } = body;
 
   const devShort = DEVICE_ALIAS[device];
   if (!devShort) return jsonResponse({ error: `Unknown device: "${device}"` }, 400);
 
-  if (!BUILDER_MAP.has(`${flasher_type}|${devShort}|${region}`)) {
+  const isExtractFiles = flasher_type === 'Extract Files';
+  if (!isExtractFiles && !BUILDER_MAP.has(`${flasher_type}|${devShort}|${region}`)) {
     return jsonResponse({ error: `Unsupported builder combination: ${device} • ${flasher_type} • ${region}` }, 400);
+  }
+  if (isExtractFiles && !ota_url && !BUILDER_MAP.has(`${flasher_type}|${devShort}|${region}`)) {
+    return jsonResponse({ error: `Unsupported catalog combination: ${device} • ${flasher_type} • ${region} (provide a direct OTA URL or pick a supported region)` }, 400);
   }
 
   const isOdmModule = flasher_type === 'ODM Module';
   if (isOdmModule && !auth.canBuildOdmModule) {
     return accessDeniedResponse('Access denied: ODM Module builds are restricted to the Owner.');
+  }
+  if (isExtractFiles && !auth.canExtractFiles) {
+    return accessDeniedResponse('Access denied: Extract Files runs are restricted to the Owner.');
   }
 
   const pat = getGithubPat(env);
@@ -278,7 +298,9 @@ async function handleTrigger(request, env) {
 
   const repo = getRepo(env);
   const branch = env.GITHUB_BRANCH || 'main';
-  const workflowFile = isOdmModule ? 'build_ace6t_odm.yml' : 'build_macan.yml';
+  const workflowFile = isOdmModule
+    ? 'build_ace6t_odm.yml'
+    : (isExtractFiles ? 'extract_rom_files2.yml' : 'build_macan.yml');
 
   const inputs = isOdmModule
     ? {
@@ -286,6 +308,18 @@ async function handleTrigger(request, env) {
         ota_url: String(ota_url || '').trim(),
         check_security_patch: check_security_patch !== false && check_security_patch !== 'false',
         prerelease: prerelease === true || prerelease === 'true'
+      }
+    : isExtractFiles
+    ? {
+        device: String(device),
+        region: String(region),
+        ota_version: ota_url ? '' : String(ota_version || 'latest').trim(),
+        ota_url: String(ota_url || '').trim(),
+        target_files: String(target_files || DEFAULT_EXTRACT_FILES).trim() || DEFAULT_EXTRACT_FILES,
+        partitions: String(partitions || '').trim(),
+        upload_to: String(upload_to === 'Artifact Only' ? 'Artifact Only' : 'Gofile'),
+        notify_telegram: notify_telegram === true || notify_telegram === 'true',
+        ...(gofile_api_key && gofile_api_key.trim() ? { gofile_api_key: gofile_api_key.trim() } : {})
       }
     : {
         device: String(device),
@@ -320,6 +354,10 @@ async function handleTrigger(request, env) {
     ? `🛡️ <b>Security Patch Check:</b> ${inputs.check_security_patch ? 'Enabled' : 'Disabled'}\n` +
       `🏷️ <b>Release Type:</b> ${inputs.prerelease ? 'Prerelease' : 'Latest / Stable'}\n` +
       `☁️ <b>Destination:</b> GitHub Release`
+    : isExtractFiles
+    ? `📂 <b>Files:</b> <code>${escapeHtml(inputs.target_files)}</code>\n` +
+      (inputs.partitions ? `🗂️ <b>Partitions:</b> <code>${escapeHtml(inputs.partitions)}</code>\n` : '') +
+      `☁️ <b>Destination:</b> ${escapeHtml(inputs.upload_to)}`
     : `🧩 <b>Static ODM:</b> ${inputs.bloat_static_odm === '1' ? 'Enabled' : 'Disabled'}\n` +
       `☁️ <b>Destination:</b> ${escapeHtml(inputs.upload_to)}`;
 
@@ -416,7 +454,11 @@ async function handleGetRuns(request, env) {
 
   const repo = getRepo(env);
   const headers = ghHeaders(env);
-  const workflows = auth.canBuildOdmModule ? WORKFLOW_FILES : ['build_macan.yml'];
+  const workflows = [
+    'build_macan.yml',
+    ...(auth.canBuildOdmModule ? ['build_ace6t_odm.yml'] : []),
+    ...(auth.canExtractFiles ? ['extract_rom_files2.yml'] : []),
+  ];
 
   const responses = await Promise.all(
     workflows.map(wf => fetch(`https://api.github.com/repos/${repo}/actions/workflows/${wf}/runs?per_page=10`, { headers }))
@@ -741,6 +783,7 @@ async function checkUserPermissions(user, env, devMode = false) {
     canViewGithub: isOwnerUser,
     isOwner: isOwnerUser,
     canBuildOdmModule: isOwnerUser,
+    canExtractFiles: isOwnerUser,
     publicAccess
   };
 }
