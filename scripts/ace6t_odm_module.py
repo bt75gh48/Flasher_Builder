@@ -308,7 +308,7 @@ def package_module(args) -> Path:
         f'- **Source OTA:** `{full_version}` (China ColorOS)\n'
         f'- **Security Patch:** `{security_patch}`\n'
         f'- **Security Patch Check:** {patch_check_label}\n'
-        f'- **Mount Modes:** `[1]` Static bind-mount · `[2]` OverlayFS Image · `[3]` Metamodule (auto, default, with Hot Apply support)\n'
+        f'- **Mount Modes:** `[1]` Static bind-mount · `[2]` OverlayFS Image · `[3]` Metamodule (auto, default)\n'
         f'- **Compatibility:** KernelSU Next (incl. FinaSU / NoMount / Hybrid Mount / Meta-OverlayFS) & Magisk\n'
         f'- **Module ID:** `ACE6T_CN_ODM` (`{module_version}` / `{version_code}`)\n'
         f'- **Extracted ODM Files:** {file_count} files ({raw_mib:.2f} MiB uncompressed, {size_mib:.2f} MiB ZIP)\n'

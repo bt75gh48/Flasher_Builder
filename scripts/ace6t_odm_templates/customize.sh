@@ -70,8 +70,4 @@ rm -rf "$INSTALL_DIR" 2>/dev/null
 chown -R 0:0 "$MODPATH" 2>/dev/null
 find "$MODPATH" -type f -name '*.sh' -exec chmod 0755 {} + 2>/dev/null
 
-if [ "${MODULE_HOT_INSTALL_REQUEST:-false}" = "true" ]; then
-  ui_print "- Module ready (Hot Apply will run without reboot)."
-else
-  ui_print "- Ready. Reboot to apply Ace 6T CN ODM files."
-fi
+ui_print "- Ready. Reboot to apply Ace 6T CN ODM files."

@@ -113,9 +113,9 @@ hide_leftovers() {
 
 meta_deploy() {
   meta_dir="$EXT_DIR/meta"
-  for name in lib/core.sh lib/providers.sh boot.sh hotapply.sh; do
+  for name in lib/core.sh lib/providers.sh boot.sh; do
     [ -f "$meta_dir/$name" ] || return 1
   done
-  chmod 0755 "$meta_dir/boot.sh" "$meta_dir/hotapply.sh" 2>/dev/null
+  chmod 0755 "$meta_dir/boot.sh" 2>/dev/null
   return 0
 }

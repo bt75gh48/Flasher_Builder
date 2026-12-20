@@ -45,17 +45,6 @@ HIDDEN=$(hide_leftovers "$SRC" "$ADB_DIR/modules/${MODPATH##*/}")
 
 odm_perms
 
-if meta_hot "$META_ID"; then
-  NM=$(engine_tool "$META_ID" 2>/dev/null)
-  if [ -n "$NM" ] && (engine_ready "$NM" || engine_try_load "$NM"); then
-    export MODULE_HOT_INSTALL_REQUEST=true
-    export MODULE_HOT_RUN_SCRIPT="ext/meta/hotapply.sh"
-    ui_print "[✓] Hot Apply available — will apply without reboot!"
-  else
-    ui_print "[i] Hot Apply driver not ready; changes will apply on reboot."
-  fi
-fi
-
 cat << 'EOF' > "$POST_FS_FILE"
 #!/system/bin/sh
 MODDIR="${0%/*}"
