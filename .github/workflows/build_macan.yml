@@ -503,12 +503,14 @@ jobs:
           server="upload.gofile.io"
           srv_json="$(curl -fsS --max-time 15 "https://api.gofile.io/servers" 2>/dev/null || true)"
           if [ -n "$srv_json" ]; then
-            best_srv="$(python3 -c 'import sys,json
+            best_srv="$(python3 -c 'import sys,json,random
           try:
             d=json.loads(sys.stdin.read())
-            s=d.get("data",{}).get("servers",[])
-            if s and s[0].get("name"):
-              print(s[0]["name"] + ".gofile.io")
+            s=[x["name"] for x in d.get("data",{}).get("servers",[]) if x.get("name")]
+            if s:
+              chosen=random.choice(s)
+              print(chosen + ".gofile.io")
+              print(f"Selected Gofile server: {chosen}.gofile.io (from {len(s)} available)", file=sys.stderr)
           except Exception:
             pass' <<< "$srv_json")"
             [ -n "$best_srv" ] && server="$best_srv"

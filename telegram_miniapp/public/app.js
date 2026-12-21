@@ -15,6 +15,8 @@ const state = {
   notify_telegram: true,
   check_security_patch: true,
   prerelease: false,
+  target_files: 'framework.jar,framework-res.apk,oplus-framework-res.apk,services.jar,Settings.apk,SystemUI.apk',
+  partitions: '',
   isCustomUrl: false
 };
 
@@ -27,6 +29,7 @@ let canUserViewRuns = false;
 let canUserCancel = false;
 let canUserViewGithub = false;
 let canUserBuildOdmModule = false;
+let canUserExtractFiles = false;
 let activeTab = 'builder';
 let runsPollInterval = null;
 let isFetchingRuns = false;
@@ -50,7 +53,11 @@ const BUILDER_SET = new Set([
   'Regional Flasher|15R|IN',
   'Regional Flasher|15R|GLO',
   'Regional Flasher|15R|EU',
-  'ODM Module|Ace6T|CN'
+  'ODM Module|Ace6T|CN',
+  'Extract Files|15R|EU',
+  'Extract Files|15R|GLO',
+  'Extract Files|15R|IN',
+  'Extract Files|Ace6T|CN'
 ]);
 
 const $ = (id) => document.getElementById(id);
@@ -109,11 +116,17 @@ async function checkAuthStatus() {
         canUserCancel = Boolean(data.can_cancel ?? data.can_trigger);
         canUserViewGithub = Boolean(data.can_view_github);
         canUserBuildOdmModule = Boolean(data.can_build_odm_module ?? data.is_owner ?? data.can_view_github);
+        canUserExtractFiles = Boolean(data.can_extract_files ?? data.is_owner ?? data.can_view_github);
 
         runsBtn.classList.toggle('hidden', !canUserViewRuns);
         runsBtn.classList.toggle('flex', canUserViewRuns);
         if (runsSubtitle) {
-          runsSubtitle.textContent = canUserBuildOdmModule ? 'Workflows: Build Macan • Ace 6T ODM' : 'Workflow: Build Macan';
+          const wfNames = ['Build Macan'];
+          if (canUserBuildOdmModule) wfNames.push('Ace 6T ODM');
+          if (canUserExtractFiles) wfNames.push('Extract Files');
+          runsSubtitle.textContent = wfNames.length > 1
+            ? `Workflows: ${wfNames.join(' • ')}`
+            : `Workflow: ${wfNames[0]}`;
         }
         validateMatrix();
 
@@ -139,6 +152,7 @@ async function checkAuthStatus() {
   canUserViewRuns = false;
   canUserViewGithub = false;
   canUserBuildOdmModule = false;
+  canUserExtractFiles = false;
   if (runsSubtitle) runsSubtitle.textContent = 'Workflow: Build Macan';
   runsBtn.classList.add('hidden');
   runsBtn.classList.remove('flex');
@@ -180,6 +194,7 @@ function syncButtonChoices(selector, attr, activeValue) {
 function validateMatrix() {
   const devShort = DEVICE_MAP[state.device]?.alias || '15R';
   const regionalBtn = $('btn-regional-flasher');
+  const extractBtn = $('btn-extract-files');
   const odmBtn = $('btn-odm-module');
   const ace6tNote = $('ace6t-flasher-note');
   const gloBtn = $('btn-region-glo');
@@ -188,10 +203,17 @@ function validateMatrix() {
   const cnBtn = $('btn-region-cn');
   const regionWarn = $('region-warning');
   const odmOptionsCard = $('odm-module-options-card');
+  const extractOptionsCard = $('extract-files-options-card');
+  const bloatOdmGroup = $('bloat-odm-group');
   const advOptionsCard = $('advanced-options-card');
 
   if (odmBtn) odmBtn.classList.toggle('hidden', !canUserBuildOdmModule);
+  if (extractBtn) extractBtn.classList.toggle('hidden', !canUserExtractFiles);
   if (!canUserBuildOdmModule && state.flasher_type === 'ODM Module') {
+    state.flasher_type = 'Super Flasher';
+    syncButtonChoices('.flasher-btn', 'data-flasher', state.flasher_type);
+  }
+  if (!canUserExtractFiles && state.flasher_type === 'Extract Files') {
     state.flasher_type = 'Super Flasher';
     syncButtonChoices('.flasher-btn', 'data-flasher', state.flasher_type);
   }
@@ -215,7 +237,10 @@ function validateMatrix() {
   }
 
   const isOdmModule = canUserBuildOdmModule && state.flasher_type === 'ODM Module';
+  const isExtractFiles = canUserExtractFiles && state.flasher_type === 'Extract Files';
   if (odmOptionsCard) odmOptionsCard.classList.toggle('hidden', !isOdmModule);
+  if (extractOptionsCard) extractOptionsCard.classList.toggle('hidden', !isExtractFiles);
+  if (bloatOdmGroup) bloatOdmGroup.classList.toggle('hidden', isExtractFiles);
   if (advOptionsCard) advOptionsCard.classList.toggle('hidden', isOdmModule);
 
   if (devShort === '15R') {
@@ -230,14 +255,16 @@ function validateMatrix() {
   } else if (devShort === 'Ace6T') {
     euBtn.classList.add('disabled-choice');
     cnBtn.classList.remove('disabled-choice');
-    if (isOdmModule) {
+    if (isOdmModule || isExtractFiles) {
       gloBtn?.classList.add('disabled-choice');
       inBtn?.classList.add('disabled-choice');
       if (state.region !== 'CN') {
         state.region = 'CN';
         syncButtonChoices('.region-btn', 'data-region', state.region);
       }
-      ace6tNote.innerHTML = '🧩 <b>ODM Module</b> extracts camera, sensor, thermal, fastchg &amp; permissions from Ace 6T CN <code>odm.img</code> and publishes a KernelSU Next / Magisk ZIP to GitHub Releases.';
+      ace6tNote.innerHTML = isOdmModule
+        ? '🧩 <b>ODM Module</b> extracts camera, sensor, thermal, fastchg &amp; permissions from Ace 6T CN <code>odm.img</code> and publishes a KernelSU Next / Magisk ZIP to GitHub Releases.'
+        : '📂 <b>Extract Files</b> searches Ace 6T CN ColorOS partitions for your target APKs/JARs and uploads them to Gofile.';
     } else {
       gloBtn?.classList.remove('disabled-choice');
       inBtn?.classList.remove('disabled-choice');
@@ -305,6 +332,12 @@ function computeArtifactName() {
 
   if (state.flasher_type === 'ODM Module') {
     return `Ace6T_CN_ODM_Module_${ver}.zip`;
+  }
+
+  if (state.flasher_type === 'Extract Files') {
+    const devModel = state.device === 'Oneplus Ace 6T' ? 'A6T' : '15R';
+    const fileCount = String(state.target_files || '').split(/[,;\n]+/).filter(s => s.trim()).length || 6;
+    return `ROM_Files_${devModel}_${state.region}_${ver}.zip (${fileCount} files)`;
   }
 
   const devModel = state.device === 'Oneplus Ace 6T' ? 'A6T' : '15R';
@@ -574,6 +607,8 @@ function setupEventListeners() {
   $('toggle-tg-notify').addEventListener('change', (e) => { state.notify_telegram = e.target.checked; });
   $('toggle-check-patch')?.addEventListener('change', (e) => { state.check_security_patch = e.target.checked; });
   $('toggle-prerelease')?.addEventListener('change', (e) => { state.prerelease = e.target.checked; });
+  $('input-target-files')?.addEventListener('input', (e) => { state.target_files = e.target.value; updateArtifactPreview(); });
+  $('input-extract-partitions')?.addEventListener('input', (e) => { state.partitions = e.target.value.trim(); });
 
   $('btn-trigger').addEventListener('click', handleTriggerBuild);
   $('tab-builder-btn').addEventListener('click', () => switchTab('builder'));
@@ -662,6 +697,11 @@ async function handleTriggerBuild() {
     showToast('ODM Module builds are restricted to the Owner', true);
     return;
   }
+  if (state.flasher_type === 'Extract Files' && !canUserExtractFiles) {
+    haptic('error');
+    showToast('Extract Files runs are restricted to the Owner', true);
+    return;
+  }
 
   const devShort = DEVICE_MAP[state.device]?.alias || '15R';
   if (!BUILDER_SET.has(`${state.flasher_type}|${devShort}|${state.region}`)) {
@@ -693,7 +733,9 @@ async function handleTriggerBuild() {
     gofile_api_key: state.gofile_api_key,
     notify_telegram: state.notify_telegram,
     check_security_patch: state.check_security_patch,
-    prerelease: state.prerelease
+    prerelease: state.prerelease,
+    target_files: state.target_files,
+    partitions: state.partitions
   };
 
   try {
